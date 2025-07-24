@@ -1,0 +1,8 @@
+include README.md
+include requirements.txt
+include LICENSE
+recursive-include sasgen *.py
+recursive-include sasgen/civae/prop_models *
+recursive-exclude sasgen **/__pycache__
+recursive-exclude sasgen **/*.pyc
+recursive-exclude sasgen **/*.pyo

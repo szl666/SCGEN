@@ -1,0 +1,3 @@
+- data=all_structs
+- expname=catalyst_oqmd
+- model=sym_vae1

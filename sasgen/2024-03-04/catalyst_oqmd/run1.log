@@ -1,0 +1,10 @@
+[2024-03-04 12:36:39,606][hydra.utils][INFO] - Instantiating <cdvae.pl_data.datamodule.CrystDataModule>
+[2024-03-04 15:44:39,065][hydra.utils][INFO] - Instantiating <cdvae.pl_modules.symgen_new.CDVAE>
+[2024-03-04 15:44:58,261][hydra.utils][INFO] - Passing scaler from datamodule to model <StandardScalerTorch(means: 0.0, stds: 9.999999747378752e-06)>
+[2024-03-04 15:44:58,301][hydra.utils][INFO] - Adding callback <LearningRateMonitor>
+[2024-03-04 15:44:58,301][hydra.utils][INFO] - Adding callback <EarlyStopping>
+[2024-03-04 15:44:58,303][hydra.utils][INFO] - Adding callback <ModelCheckpoint>
+[2024-03-04 15:44:58,305][hydra.utils][INFO] - Instantiating <WandbLogger>
+[2024-03-04 15:44:58,306][hydra.utils][INFO] - W&B is now watching <{cfg.logging.wandb_watch.log}>!
+[2024-03-04 15:45:03,599][hydra.utils][INFO] - Instantiating the Trainer
+[2024-03-04 15:45:03,732][hydra.utils][INFO] - Starting training!
