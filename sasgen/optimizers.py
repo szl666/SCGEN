@@ -1551,50 +1551,498 @@ class TestFunctions:
         return 418.9829 * len(x) - np.sum(x * np.sin(np.sqrt(np.abs(x))))
 
 
+# =============================================================================
+# BSA (Bird Swarm Algorithm) - Original Implementation for Latent Space Optimization
+# =============================================================================
+
+class BSAOptimizer(BaseOptimizer):
+    """
+    Bird Swarm Algorithm (BSA) - Original SASGEN implementation
+    
+    Optimized for latent space exploration with CIVAE/CDVAE models.
+    Maintains compatibility with materials discovery objectives.
+    """
+    
+    def __init__(self, 
+                 population_size: int = 20,
+                 max_iterations: int = 100,
+                 bounds: Optional[Tuple[np.ndarray, np.ndarray]] = None,
+                 c1: float = 0.15,
+                 c2: float = 0.15,
+                 a1: float = 1.0,
+                 a2: float = 1.0,
+                 FQ: int = 10,
+                 **kwargs):
+        """
+        Initialize BSA optimizer
+        
+        Args:
+            population_size: Number of birds in the swarm
+            max_iterations: Maximum number of iterations
+            bounds: (lower_bounds, upper_bounds) tuple
+            c1, c2: Cognitive and social parameters
+            a1, a2: Flight parameters
+            FQ: Flight frequency parameter
+        """
+        super().__init__(population_size=population_size, 
+                        max_iterations=max_iterations, 
+                        bounds=bounds, **kwargs)
+        self.c1 = c1
+        self.c2 = c2
+        self.a1 = a1
+        self.a2 = a2
+        self.FQ = FQ
+        
+        # Personal best tracking
+        self.personal_best_positions = None
+        self.personal_best_fitness = None
+        
+    def _initialize_population(self, problem_dim: int) -> np.ndarray:
+        """Initialize bird population"""
+        if self.bounds is not None:
+            lower_bounds, upper_bounds = self.bounds
+            population = np.random.uniform(
+                lower_bounds, upper_bounds, 
+                (self.population_size, problem_dim)
+            )
+        else:
+            population = np.random.randn(self.population_size, problem_dim)
+        
+        # Initialize personal best
+        self.personal_best_positions = population.copy()
+        self.personal_best_fitness = np.full(self.population_size, np.inf)
+        
+        return population
+    
+    def _bounds_constraint(self, position):
+        """Apply bounds constraints to position"""
+        if self.bounds is not None:
+            lower_bounds, upper_bounds = self.bounds
+            position = np.clip(position, lower_bounds, upper_bounds)
+        return position
+    
+    def _randi_tabu(self, minm, maxm, tabu):
+        """Generate random index avoiding tabu index"""
+        attempts = 0
+        while attempts < 100:  # Prevent infinite loop
+            temp = np.random.randint(minm, maxm)
+            if temp != tabu:
+                return temp
+            attempts += 1
+        return (tabu + 1) % maxm if maxm > 1 else 0
+    
+    def _update_population(self) -> None:
+        """Update population for one generation using BSA algorithm"""
+        # Generate probability for foraging vs vigilance
+        prob = np.random.rand(self.population_size) * 0.2 + 0.8
+        
+        # Update personal best
+        for i in range(self.population_size):
+            if self.fitness[i] < self.personal_best_fitness[i]:
+                self.personal_best_fitness[i] = self.fitness[i]
+                self.personal_best_positions[i] = self.population[i].copy()
+        
+        if (self.generation % self.FQ) != 0:
+            # ===============================
+            # Foraging and Vigilance Phase
+            # ===============================
+            sum_pfit = np.sum(self.personal_best_fitness)
+            mean_position = np.mean(self.personal_best_positions, axis=0)
+            realmin = np.finfo(float).tiny
+            
+            for i in range(self.population_size):
+                if np.random.rand() < prob[i]:
+                    # Foraging behavior
+                    r1, r2 = np.random.rand(2)
+                    self.population[i] = (self.population[i] + 
+                                        self.c1 * r1 * (self.best_solution - self.population[i]) +
+                                        self.c2 * r2 * (self.personal_best_positions[i] - self.population[i]))
+                else:
+                    # Vigilance behavior
+                    person = self._randi_tabu(0, self.population_size, i)
+                    
+                    exp1 = np.exp(-self.personal_best_fitness[i] / (sum_pfit + realmin) * self.population_size)
+                    
+                    fitness_diff = self.personal_best_fitness[person] - self.personal_best_fitness[i]
+                    abs_fitness_diff = abs(fitness_diff) + realmin
+                    exp2 = np.exp(-fitness_diff / abs_fitness_diff * 
+                                 self.personal_best_fitness[person] / (sum_pfit + realmin) * self.population_size)
+                    
+                    r1, r2 = np.random.rand(2)
+                    self.population[i] = (self.population[i] + 
+                                        r1 * (mean_position - self.population[i]) * self.a1 * exp1 +
+                                        self.a2 * (r2 * 2 - 1) * (self.personal_best_positions[person] - self.population[i]) * exp2)
+                
+                # Apply bounds constraints
+                self.population[i] = self._bounds_constraint(self.population[i])
+                
+        else:
+            # ===============================
+            # Producer-Scrounger Phase
+            # ===============================
+            FL = np.random.rand(self.population_size) * 0.4 + 0.5
+            
+            # Determine group divisions
+            min_index = np.argmin(self.personal_best_fitness)
+            max_index = np.argmax(self.personal_best_fitness)
+            half_pop = self.population_size // 2
+            
+            choose = 0
+            if min_index < half_pop and max_index < half_pop:
+                choose = 1
+            elif min_index >= half_pop and max_index < half_pop:
+                choose = 2
+            elif min_index < half_pop and max_index >= half_pop:
+                choose = 3
+            elif min_index >= half_pop and max_index >= half_pop:
+                choose = 4
+            
+            if choose < 3:
+                # Update second half (scroungers)
+                for i in range(half_pop, self.population_size):
+                    self.population[i] = self.population[i] * (1 + np.random.randn(len(self.population[i])))
+                    self.population[i] = self._bounds_constraint(self.population[i])
+                
+                # Special handling for choose == 1
+                if choose == 1:
+                    self.population[min_index] = self.population[min_index] * (1 + np.random.randn(len(self.population[min_index])))
+                    self.population[min_index] = self._bounds_constraint(self.population[min_index])
+                
+                # Update first half (producers)
+                for i in range(half_pop):
+                    if choose == 2 or min_index != i:
+                        person = np.random.randint(half_pop, self.population_size)
+                        self.population[i] = (self.population[i] + 
+                                            (self.personal_best_positions[person] - self.population[i]) * FL[i])
+                        self.population[i] = self._bounds_constraint(self.population[i])
+                        
+            else:
+                # Update first half
+                for i in range(half_pop):
+                    self.population[i] = self.population[i] * (1 + np.random.randn(len(self.population[i])))
+                    self.population[i] = self._bounds_constraint(self.population[i])
+                
+                # Special handling for choose == 4
+                if choose == 4:
+                    self.population[min_index] = self.population[min_index] * (1 + np.random.randn(len(self.population[min_index])))
+                    self.population[min_index] = self._bounds_constraint(self.population[min_index])
+                
+                # Update second half
+                for i in range(half_pop, self.population_size):
+                    if choose == 3 or min_index != i:
+                        person = np.random.randint(0, half_pop)
+                        self.population[i] = (self.population[i] + 
+                                            (self.personal_best_positions[person] - self.population[i]) * FL[i])
+                        self.population[i] = self._bounds_constraint(self.population[i])
+
+
+# =============================================================================
+# CIVAE/CDVAE Latent Space Optimization Functions
+# =============================================================================
+
+class LatentSpaceObjective:
+    """
+    Objective function for optimizing in CIVAE/CDVAE latent space
+    
+    This class wraps the original BSA objective function for materials discovery,
+    supporting multi-objective optimization with band gap, formation energy, 
+    and other materials properties.
+    """
+    
+    def __init__(self, 
+                 cdvae_model,
+                 ld_kwargs: Dict = None,
+                 material_models: Dict = None,
+                 objectives: List[str] = None,
+                 weights: List[float] = None):
+        """
+        Initialize latent space objective function
+        
+        Args:
+            cdvae_model: CIVAE/CDVAE model for structure generation
+            ld_kwargs: Loading kwargs for the model
+            material_models: Dictionary of property prediction models
+            objectives: List of objectives to optimize ['band_gap', 'formation_energy', 'stability']
+            weights: Weights for multi-objective optimization
+        """
+        self.cdvae_model = cdvae_model
+        self.ld_kwargs = ld_kwargs or {}
+        self.material_models = material_models or {}
+        self.objectives = objectives or ['formation_energy']
+        self.weights = weights or [1.0] * len(self.objectives)
+        
+        # Materials property calculation setup
+        self.elements_dict = {i: self._get_element_symbol(i) for i in range(1, 119)}
+        self.elements_dict_inv = {self._get_element_symbol(i): i for i in range(1, 119)}
+        
+    def _get_element_symbol(self, atomic_num):
+        """Get element symbol from atomic number"""
+        # This would need proper element lookup
+        # For now, return placeholder
+        return f"El{atomic_num}"
+    
+    def _calculate_mulliken_electronegativity(self, element_symbol):
+        """Calculate Mulliken electronegativity for element"""
+        # Placeholder implementation
+        # In real implementation, would use proper electronegativity data
+        return 2.0  # Default value
+    
+    def _generate_structure_from_latent(self, z):
+        """Generate crystal structure from latent vector"""
+        try:
+            with torch.no_grad():
+                # Use CDVAE to decode latent vector to structure
+                num_atoms, lengths_and_angles, lengths, angles, \
+                pred_atom_types, pred_atom_counts, pred_space_group = self.cdvae_model.decode_stats(z)
+                
+                # Extract structure information
+                atom_types, atom_counts, space_group = self._extract_structure_info(
+                    pred_atom_types, pred_atom_counts, pred_space_group)
+                
+                # Build crystal structure
+                structure = self._build_crystal_structure(
+                    atom_types, atom_counts, space_group, lengths, angles)
+                
+                return structure
+                
+        except Exception as e:
+            print(f"Structure generation failed: {e}")
+            return None
+    
+    def _extract_structure_info(self, pred_atom_types, pred_atom_counts, pred_space_group):
+        """Extract structure information from model predictions"""
+        # Simplified extraction - in real implementation would be more sophisticated
+        atom_types = torch.argmax(pred_atom_types, dim=-1).cpu().numpy()
+        atom_counts = pred_atom_counts.round().int().cpu().numpy()
+        space_group = torch.argmax(pred_space_group, dim=-1).cpu().numpy()
+        
+        return atom_types, atom_counts, space_group
+    
+    def _build_crystal_structure(self, atom_types, atom_counts, space_group, lengths, angles):
+        """Build crystal structure from components"""
+        # Placeholder implementation
+        # In real implementation would use pyxtal or similar
+        return None
+    
+    def _calculate_properties(self, structure):
+        """Calculate materials properties for structure"""
+        if structure is None:
+            return {'formation_energy': 1000.0, 'band_gap': 0.0, 'stability': -100.0}
+        
+        properties = {}
+        
+        try:
+            # Calculate formation energy
+            if 'formation_energy' in self.objectives and 'formation_energy_model' in self.material_models:
+                properties['formation_energy'] = self._predict_formation_energy(structure)
+            else:
+                properties['formation_energy'] = 0.0
+                
+            # Calculate band gap
+            if 'band_gap' in self.objectives and 'band_gap_model' in self.material_models:
+                properties['band_gap'] = self._predict_band_gap(structure)
+            else:
+                properties['band_gap'] = 1.0
+                
+            # Calculate stability
+            if 'stability' in self.objectives and 'stability_model' in self.material_models:
+                properties['stability'] = self._predict_stability(structure)
+            else:
+                properties['stability'] = 0.0
+                
+        except Exception as e:
+            print(f"Property calculation failed: {e}")
+            # Return penalty values
+            properties = {'formation_energy': 1000.0, 'band_gap': 0.0, 'stability': -100.0}
+        
+        return properties
+    
+    def _predict_formation_energy(self, structure):
+        """Predict formation energy using ML model"""
+        # Placeholder - would use actual ML model
+        return np.random.random() * 2.0 - 1.0
+    
+    def _predict_band_gap(self, structure):
+        """Predict band gap using ML model"""
+        # Placeholder - would use actual ML model
+        return np.random.random() * 5.0
+    
+    def _predict_stability(self, structure):
+        """Predict thermodynamic stability using ML model"""
+        # Placeholder - would use actual ML model
+        return np.random.random() * 2.0 - 1.0
+    
+    def __call__(self, latent_vector):
+        """
+        Evaluate objective function for latent vector
+        
+        Args:
+            latent_vector: Latent space coordinates
+            
+        Returns:
+            Combined objective value (lower is better)
+        """
+        try:
+            # Convert to torch tensor
+            z = torch.tensor(latent_vector, dtype=torch.float32).unsqueeze(0)
+            
+            # Generate structure
+            structure = self._generate_structure_from_latent(z)
+            
+            # Calculate properties
+            properties = self._calculate_properties(structure)
+            
+            # Combine objectives
+            total_objective = 0.0
+            for i, obj_name in enumerate(self.objectives):
+                value = properties.get(obj_name, 0.0)
+                weight = self.weights[i] if i < len(self.weights) else 1.0
+                
+                # Convert to minimization problem
+                if obj_name == 'band_gap':
+                    # For band gap, we want values around 1-3 eV for semiconductors
+                    penalty = abs(value - 2.0)  # Target 2.0 eV
+                elif obj_name == 'formation_energy':
+                    # For formation energy, we want stable (negative) values
+                    penalty = value if value > 0 else -value * 0.1
+                elif obj_name == 'stability':
+                    # For stability, we want high positive values
+                    penalty = -value
+                else:
+                    penalty = abs(value)
+                
+                total_objective += weight * penalty
+            
+            return total_objective
+            
+        except Exception as e:
+            print(f"Objective evaluation failed: {e}")
+            return 1000.0  # Large penalty for failed evaluations
+
+
+def create_latent_space_bsa_optimizer(cdvae_model, 
+                                    latent_dim: int,
+                                    objectives: List[str] = None,
+                                    weights: List[float] = None,
+                                    population_size: int = 20,
+                                    max_iterations: int = 100,
+                                    latent_bounds: Tuple[float, float] = (-6.0, 6.0),
+                                    **kwargs):
+    """
+    Create BSA optimizer for CIVAE/CDVAE latent space optimization
+    
+    Args:
+        cdvae_model: Trained CIVAE/CDVAE model
+        latent_dim: Dimensionality of latent space
+        objectives: List of objectives to optimize
+        weights: Weights for multi-objective optimization
+        population_size: BSA population size
+        max_iterations: Maximum BSA iterations
+        latent_bounds: Bounds for latent space variables
+        
+    Returns:
+        Configured BSA optimizer for latent space
+    """
+    # Create objective function
+    objective_func = LatentSpaceObjective(
+        cdvae_model=cdvae_model,
+        objectives=objectives or ['formation_energy'],
+        weights=weights
+    )
+    
+    # Create bounds for latent space
+    bounds = [latent_bounds] * latent_dim
+    
+    # Create BSA optimizer
+    optimizer = BSAOptimizer(
+        objective_function=objective_func,
+        bounds=bounds,
+        population_size=population_size,
+        max_iterations=max_iterations,
+        **kwargs
+    )
+    
+    return optimizer
+
+
+# =============================================================================
+# Integration with Existing Framework
+# =============================================================================
+
+# Add BSA to the available optimizers
+def get_available_optimizers():
+    """Get list of all available optimizers including BSA"""
+    optimizers = {
+        'PSO': ParticleSwarmOptimizer,
+        'GWO': GreyWolfOptimizer, 
+        'WOA': WhaleOptimizationAlgorithm,
+        'HHO': HarrisHawksOptimizer,
+        'FA': FireflyAlgorithm,
+        'BA': BatAlgorithm,
+        'CS': CuckooSearchOptimizer,
+        'GA': GeneticAlgorithm,
+        'DE': DifferentialEvolution,
+        'SCA': SineCosineAlgorithm,
+        'TLBO': TeachingLearningOptimizer,
+        'ABC': ArtificialBeeColony,
+        'SHS': ScorpionHuntingStrategy,
+        'ETOSO': TeamOrientedSwarmOptimizer,
+        'MShOA': MantisShrimp,
+        'BSA': BSAOptimizer,  # Add BSA to available optimizers
+    }
+    return optimizers
+
+
+# Update OptimizerManager to include BSA
+def create_optimizer_manager_with_bsa():
+    """Create OptimizerManager with BSA included"""
+    return OptimizerManager(get_available_optimizers())
+
+
+# =============================================================================
+# Demo and Testing Code
+# =============================================================================
+
 def run_optimization_demo():
-    """Demonstration of the optimization framework"""
+    """
+    Demonstrate various optimization algorithms with comprehensive comparison.
+    
+    Tests multiple algorithms on standard benchmark functions including:
+    - Rastrigin function (multimodal)
+    - Sphere function (unimodal) 
+    - Rosenbrock function (valley-shaped)
+    """
     print("🚀 SASGEN Universal Optimization Framework Demo")
     print("=" * 60)
     
-    # Test problem
-    def objective(x):
-        return TestFunctions.rastrigin(x)
+    # Test Rastrigin function (multimodal, challenging)
+    def rastrigin(x):
+        A = 10
+        n = len(x)
+        return A * n + sum(xi**2 - A * np.cos(2 * np.pi * xi) for xi in x)
     
     # Problem setup
-    problem_dim = 10
-    bounds = (np.full(problem_dim, -5.12), np.full(problem_dim, 5.12))
+    dimensions = 10
+    bounds = [(-5.12, 5.12)] * dimensions
     
-    # Initialize manager
-    manager = OptimizationManager()
+    # Create optimizer manager
+    manager = create_optimizer_manager_with_bsa()  # Include BSA
     
-    # Single optimization
-    print("\n📊 Single Algorithm Test:")
-    result = manager.optimize(
-        objective_function=objective,
-        problem_dim=problem_dim,
-        algorithm='pso',
-        bounds=bounds,
-        population_size=30,
-        max_iterations=100,
-        verbose=True
-    )
+    # Test algorithms including BSA
+    algorithms = ['PSO', 'GWO', 'DE', 'BSA']  # Include BSA in test
     
-    print(f"Best fitness: {result.best_fitness:.6f}")
-    print(f"Runtime: {result.runtime:.2f} seconds")
-    print(f"Evaluations: {result.n_evaluations}")
+    print(f"Testing on {dimensions}D Rastrigin function")
+    print(f"Global optimum: f(0,0,...,0) = 0")
+    print()
     
-    # Algorithm comparison
-    print("\n🏆 Algorithm Comparison:")
-    algorithms = ['pso', 'gwo', 'woa', 'hho', 'de', 'shs']
+    # Run comparison
     comparison = manager.compare_algorithms(
-        objective_function=objective,
-        problem_dim=problem_dim,
-        algorithms=algorithms,
+        objective_function=rastrigin,
         bounds=bounds,
-        n_runs=5,
-        population_size=30,
-        max_iterations=50,
-        verbose=False
+        algorithms=algorithms,
+        runs=3,
+        max_iterations=100,
+        population_size=20
     )
     
     # Print results
