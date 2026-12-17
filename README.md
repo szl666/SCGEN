@@ -2,7 +2,7 @@
 
 **Stable and Controllable Crystal Structure Generation**
 
-[Paper](https://arxiv.org/abs/2507.19307) · [PDF](https://arxiv.org/pdf/2507.19307v2) · [Quick start](#quick-start) · [Citation](#citation)
+[Paper](https://arxiv.org/abs/2507.19307) · [PDF](https://arxiv.org/pdf/2507.19307v2) · [Architecture](#architecture) · [Quick start](#quick-start) · [Citation](#citation)
 
 Inverse materials design starts with a target property and asks which crystal could deliver it. Generative models can propose chemistries far beyond known databases. The challenge is to find a new crystal that **retains the required symmetry and remains energetically favorable** when its atoms relax.
 
@@ -25,12 +25,15 @@ Many diffusion and flow models generate atomic coordinates together with the com
 
 Traditional crystal structure prediction searches for low-energy arrangements within a chosen chemical system. SCGEN lets a generative model explore which systems to try. Once the composition, space group and lattice are set, symmetry can reduce the search to just a few independent positional parameters.
 
-## How SCGEN works
+## Architecture
 
-1. **CIVAE generates crystal information.** The Crystallographic Information Variational Autoencoder uses a Transformer to propose compatible compositions, space groups and lattices. It checks lattice symmetry, site multiplicities and oxidation-state compatibility. CIVAE generates no atomic coordinates.
-2. **SCO determines the coordinates.** The Stable Coordinates Optimizer searches over Wyckoff assignments and relaxes only the independent positional parameters. Space-group operations determine every symmetry-related position. NequIP-OAM-L supplies energies, forces and stresses for relaxation. The cell can change volume while retaining its shape.
+![SCGEN inference architecture. CIVAE decodes symmetry, composition and lattice from a latent vector. SCO assigns Wyckoff sites and optimizes the coordinates with FIRE and NequIP-OAM-L.](assets/architecture.svg)
 
-For the HoScOs₄ candidate above, the conventional cell contains 24 atoms. Once SCO selects the sites, symmetry fixes every Ho and Sc position. Two parameters locate all 16 Os atoms, one for each set of eight symmetry-related sites.
+**CIVAE generates crystal information.** A single autoregressive Transformer decodes the space group, chemical class and number of distinct elements. It then generates one element and count at a time, checking Wyckoff multiplicities and charge compatibility. A final lattice query attends to the full sequence. The crystal system determines which lattice parameters can vary. CIVAE generates no atomic coordinates.
+
+**SCO determines the coordinates.** It searches over Wyckoff assignments and uses NequIP-OAM-L to evaluate each trial. FIRE relaxes the independent positional parameters while symmetry operations place the other atoms. A final refinement allows the volume to change while preserving the cell shape.
+
+In the HoScOs₄ example, the conventional cell contains 24 atoms. The selected sites fix all four Ho and four Sc positions. Just two parameters locate the remaining 16 atoms. The *z* coordinate controls the eight Os atoms on site 8c and *x* controls the eight on site 8d.
 
 ### Results from the paper
 
