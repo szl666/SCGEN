@@ -27,7 +27,7 @@ Traditional crystal structure prediction searches for low-energy arrangements wi
 
 ## Architecture
 
-![CIVAE training encoder and autoregressive decoder, followed by SCO Wyckoff enumeration, global TPE search, local FIRE relaxation, energy feedback and adaptive GPU batching.](assets/architecture.svg)
+![CIVAE encoder and decoder followed by SCO. Eight Wyckoff assignments for HoScOs₄ reduce to 12-atom primitive cells with two or three free coordinates. Global TPE search uses energies from local FIRE relaxation.](assets/architecture.svg)
 
 [Open the full-size diagram](assets/architecture.svg)
 
@@ -51,13 +51,15 @@ The two 256-dimensional representations are added. Separate heads estimate the m
 
 For example, a tetragonal prediction has two independent lengths, *a* and *c*. The decoder sets *b = a* and all angles to 90°. In a cubic cell only *a* remains free. A valid decoded record also needs a positive-volume metric, a compatible Wyckoff assignment and either an all-metal composition or an allowed neutral oxidation-state assignment. The charge test permits mixed valence. It tests whether such an assignment exists, without identifying the actual oxidation state of each site.
 
-### SCO and Wyckoff enumeration
+### How SCO reduces the search space
 
-**Wyckoff enumeration defines the space of structures that SCO can search.** A Wyckoff orbit groups positions related by the space-group operations. Its multiplicity says how many atoms that orbit contributes to the conventional cell. For each element, SCO finds sums of multiplicities that match its predicted count. It then combines those choices across elements, excluding assignments that occupy a fixed position twice.
+The [four strategies in the paper](https://arxiv.org/pdf/2507.19307v2#page=6) work together. Wyckoff enumeration restricts which sites the elements can occupy. Primitive-cell reduction cuts the number of atoms evaluated by the potential. The selected assignment determines the number of coordinates to optimize. A global search then compares locally relaxed structures.
 
-Consider the tetragonal HoScOs₄ candidate in the diagram. Space group 122 and four formula units give 24 atoms in the conventional cell. There are **eight assignments** before relaxation. Ho and Sc can exchange the two fixed sites 4a and 4b. The sixteen Os atoms can occupy one 16e orbit or a pair of eightfold orbits in three ways, 8c + 8c, 8c + 8d or 8d + 8d. Repeated orbit types have independent parameters.
+#### Wyckoff enumeration and pruning
 
-The diagram follows the choice Ho on 4b, Sc on 4a and Os on 8c and 8d. Just **two continuous variables**, *z* on 8c and *x* on 8d, locate the sixteen Os atoms. Choosing 16e instead would give three free coordinates. SCO enumerates the possibilities in the conventional setting and transforms the constraints into the primitive cell for relaxation.
+A Wyckoff orbit groups positions related by space-group operations. Its multiplicity gives the number of atoms it contributes to the conventional cell. The [enumerator](scgen/wyckoff.py) solves a bounded integer sum for each element. A table of reachable remaining counts lets the depth-first search skip branches that cannot match the composition. When combining elements, it rejects a partial assignment as soon as two elements claim the same fixed site.
+
+For the tetragonal HoScOs₄ example, space group 122 and four formula units give 24 atoms in the conventional cell. Ho and Sc can exchange the two fixed sites 4a and 4b. The sixteen Os atoms can occupy one 16e orbit or two eightfold orbits. Two Ho/Sc orders and four Os patterns give **eight conventional-cell assignments**.
 
 ```python
 from pyxtal.symmetry import Group
@@ -68,20 +70,44 @@ counts = [4, 4, 16]  # Ho, Sc, Os in the conventional cell
 print(count_wyckoff_combinations(group, counts))  # 8
 ```
 
-### Global and local optimization
+The count describes the crystallographic enumeration. To start the search from the actual input geometry, SCO also [retains its orbit representation](scgen/initial_sco_candidate.py) if it is missing after conversion. This extra starting point counts toward the trial budget.
+
+#### Primitive-cell reduction
+
+SCO constructs [equivalent conventional and primitive cells](scgen/crystal_geometry.py), then [transforms the symbolic Wyckoff expressions](scgen/wyckoff.py) into the primitive basis and removes translated copies. This preserves the shared variables linking equivalent atoms. For a cell that is already primitive, the atom count stays the same.
+
+The diagram shows Ho on 4b, Sc on 4a and Os on 8c and 8d. Body centering gives two equivalent lattice points per conventional cell. The transformation takes Ho₄Sc₄Os₁₆ to Ho₂Sc₂Os₈, so each fixed-cell potential evaluation uses **12 atoms instead of 24**. The composition ratio and space group are unchanged.
+
+#### Dynamic search dimension
+
+For each assignment, [SCO extracts the independent variables](scgen/sco.py) from the orbit expressions. Repeated orbit types get separate parameters. Symmetry ties together all positions within a given orbit. Ho and Sc occupy fixed positions in this example, so the Os choice alone sets the continuous dimension.
+
+| Os orbits in the conventional cell | Free parameters | Primitive-cell constraint matrix |
+| --- | --- | ---: |
+| 8c + 8c | *z*₁, *z*₂ | 36 × 2 |
+| **8c + 8d** | **z, x** | **36 × 2** |
+| 8d + 8d | *x*₁, *x*₂ | 36 × 2 |
+| 16e | *x*, *y*, *z* | 36 × 3 |
+
+The 12 atoms have 36 fractional coordinate components. Each column of the constraint matrix describes how those components change with one independent variable. Across the eight enumerated assignments, six have two free parameters and two have three. The discrete assignment index is counted separately. A [regression test](tests/test_sco_dimensions.py) verifies these dimensions and the matrix ranks without model weights.
+
+#### Hierarchical global and local optimization
 
 1. **Global optimization** selects a discrete assignment index and the initial values of its free fractional parameters. Each crystal has an independent Optuna study. The initial structure and up to 16 geometry-screened starts seed the search. The sampler uses 50 startup trials before the tree-structured Parzen estimator (TPE) guides later proposals if the search continues.
 2. **Local optimization** relaxes each trial at fixed lattice. FIRE projects the forces onto the allowed displacements, and symmetry operations reconstruct all equivalent positions. The relaxed energy feeds back to the global search. Geometrically inadmissible proposals receive separate feedback and cannot count toward convergence.
 3. **Final refinement** retains the winning assignment and relaxes its free coordinates and isotropic cell volume for up to four blocks. The lattice shape stays fixed. The interatomic potential supplies energy, forces and stress throughout the optimization.
 
-### How SCO accelerates the search
+### How SCO accelerates execution
+
+The search dimension changes **what each trial optimizes**. The adaptive budget controls **how many trials each crystal receives**. Both operate alongside CPU and GPU parallelism.
 
 | Work | Strategy |
 | --- | --- |
 | Count possible assignments | Count combinations before constructing coordinates. At **20,000** full combinations, quick mode reduces the search space by retaining fewer free positions of the same multiplicity. |
 | Access very large sets | For eligible primitive settings with **more than 2 million** quick combinations, count compatible continuations and retrieve an assignment by index. For example, the [large-set test](tests/test_indexed_wyckoff.py) accesses 153,755,728 quick assignments by index without constructing the full product. The startup sampler draws only the indices it needs. |
 | Reject poor starts | CPU workers screen obvious collisions before building full constraints. Ambiguous cases still go through the periodic geometry checks. Repeated constraint templates are cached. |
-| Overlap CPU and GPU work | CPU workers propose trials asynchronously. Each GPU packs active trials from multiple crystals into a continuous FIRE batch and refills slots as trials finish. The scheduler allows up to 96 slots and 4,096 atoms per batch. |
+| Distribute work across crystals | Persistent CPU workers enumerate assignments and transform orbit expressions for different crystals in parallel. Each worker keeps its own optimizer state and proposes trials while the GPU relaxes previous candidates. |
+| Keep GPU batches active | Each GPU packs trials from multiple crystals into a continuous FIRE batch and refills slots as trials finish. The scheduler allows up to 96 slots and 4,096 atoms per batch. |
 | Allocate the search budget | Each crystal has its own stopping decision. At 8, 24, 64 and 128 completed trials, SCO checks whether the best trial has converged and at least three distinct converged parameter sets lie within 5 meV/atom of it. Otherwise the search continues up to **256 trials** by default. |
 
 The enumeration count, the number of global trials and the number of local FIRE steps describe different amounts of work. A space containing millions of assignments can be explored with a few hundred trials. Quick mode and a finite trial budget make this a search for low-energy candidates, without a guarantee of the global minimum.
