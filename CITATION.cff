@@ -1,0 +1,28 @@
+cff-version: 1.2.0
+message: "If you use SCGEN in your research, please cite the paper below."
+title: "SCGEN: Stable and Controllable Crystal Structure Generation"
+type: software
+authors:
+  - name: SCGEN contributors
+repository-code: https://github.com/szl666/SCGEN
+license: MIT
+preferred-citation:
+  type: article
+  title: "Physics-grounded generative design of inherently stable, novel and controllable crystal structures"
+  authors:
+    - family-names: Song
+      given-names: Zhilong
+    - family-names: Zhou
+      given-names: Qionghua
+    - family-names: Ling
+      given-names: Chongyi
+    - family-names: Li
+      given-names: Qiang
+    - family-names: Cheng
+      given-names: Lixue
+    - family-names: Wang
+      given-names: Jinlan
+  journal: arXiv
+  year: 2026
+  doi: 10.48550/arXiv.2507.19307
+  url: https://arxiv.org/abs/2507.19307v2
