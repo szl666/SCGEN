@@ -1,124 +1,95 @@
-# SASGEN: Structure and Symmetry-Aware Graph Enhanced Network
+# SCGEN
 
-A comprehensive framework for materials discovery that combines:
+**Stable and Controllable Crystal Structure Generation**
 
-- **CIVAE**: Crystal structure generation using conditional VAE
-- **ALIGNN**: Formation energy prediction using graph neural networks  
-- **SCO**: Structure and composition optimization using Bayesian methods
+SCGEN generates periodic crystals from 256-dimensional latent vectors. It separates crystal information from atomic coordinates.
 
-## Features
+- **CIVAE** (Crystal Information Variational Autoencoder) uses a Transformer to decode the space group, composition and lattice parameters. The decoder enforces crystal-system constraints and checks Wyckoff multiplicities and oxidation-state compatibility. It outputs no atomic coordinates.
+- **SCO** (Stable Coordinates Optimizer) searches Wyckoff assignments and free positional parameters. It evaluates candidates with NequIP-OAM-L and relaxes the coordinates under symmetry constraints. The cell can change volume while retaining its shape.
 
-🔬 **Materials Generation**: Generate novel crystal structures with desired properties
-🧠 **AI-Powered Prediction**: GPU-accelerated formation energy prediction using ALIGNN
-⚡ **Intelligent Optimization**: Bayesian optimization for structure refinement
-🎯 **Universal Design**: Compatible with multiple ML potentials (MatterSim, CHGNet, M3GNet)
+## Install
 
-## Installation
+Use Linux, Python 3.12 and a CUDA-capable NVIDIA GPU. Install the package in a dedicated environment.
 
-### Prerequisites
-- Python 3.8+
-- CUDA-compatible GPU (recommended)
-- PyTorch with CUDA support
-
-### Install from source
 ```bash
-git clone <repository-url>
-cd SASGEN
-pip install -e .
+git clone https://github.com/szl666/SCGEN.git
+cd SCGEN
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install .
+scgen generate --help
 ```
 
-### GPU Support
-For GPU acceleration:
+## Model files
+
+Supply both files locally. The repository contains the code only.
+
+| Argument | Expected file |
+| --- | --- |
+| `--model` | SCGEN CIVAE checkpoint with Transformer weights and fitted lattice statistics |
+| `--checkpoint` | NequIP-OAM-L `.nequip.pt2` model compiled for batched energy, force and stress predictions |
+
+Use a potential compiled for your GPU and installed PyTorch version. The examples below assume the files are in `weights/`.
+
+## Generate crystals
+
+Sample 100 latent vectors from a standard normal distribution on one GPU.
+
 ```bash
-pip install -e .[gpu]
+scgen generate \
+  --model weights/civae.pt \
+  --checkpoint weights/nequip-oam-l.nequip.pt2 \
+  -n 100 --seed 42 -o results/sample
 ```
 
-## Quick Start
+To use your own latent vectors, supply a NumPy array with shape `(N, 256)`. Each row identifies one generation attempt.
 
-```python
-from sasgen import generators, optimizers
-from sasgen.alignn_formation_energy import ALIGNNFormationEnergyModel
-
-# Initialize components
-civae = generators.CIVAEGenerator()
-alignn_model = ALIGNNFormationEnergyModel()
-optimizer = optimizers.OptunaBayesianOptimizer()
-
-# Generate structures
-structures = civae.generate(
-    num_batches_to_sample=1,
-    batch_size=3,
-    formation_energy_per_atom=-1.5,
-    num_atoms=8
-)
-
-# Predict formation energies
-for structure in structures:
-    energy = alignn_model.predict_structure(structure)
-    print(f"Formation energy: {energy[0]:.3f} eV/atom")
+```bash
+scgen generate \
+  --model weights/civae.pt \
+  --checkpoint weights/nequip-oam-l.nequip.pt2 \
+  --latents latents.npy -o results/custom
 ```
 
-## Advanced Usage
+For larger runs, distribute batches across visible GPUs.
 
-### Structure and Composition Optimization (SCO)
-
-```python
-from sasgen.sco import SCO
-
-# Setup SCO optimization
-sco = SCO(
-    structure=initial_structure,
-    formation_energy_model=alignn_model,
-    target_properties={'formation_energy_per_atom': -2.0},
-    ml_potential='mattersim',
-    max_iterations=50
-)
-
-# Run optimization
-results = optimizer.optimize(sco)
+```bash
+scgen generate \
+  --model weights/civae.pt \
+  --checkpoint weights/nequip-oam-l.nequip.pt2 \
+  -n 10000 --seed 42 --devices 0,1,2,3,4,5 \
+  --batch-size 125 --workers 8 -o results/bulk
 ```
 
-## API Reference
+## Search controls
 
-### Core Modules
+| Option | Default | Meaning |
+| --- | ---: | --- |
+| `--trials` | **256** | Maximum SCO search trials per crystal |
+| `--relax-steps` | 200 | Maximum FIRE steps per local relaxation block |
+| `--devices` | 0 | GPU indices relative to `CUDA_VISIBLE_DEVICES` |
+| `--workers` | 8 | CPU processes per GPU |
+| `--batch-size` | 125 | Latent vectors per independently resumable batch |
 
-- `sasgen.generators`: Structure generation (CIVAE)
-- `sasgen.alignn_formation_energy`: Formation energy prediction (ALIGNN)
-- `sasgen.sco`: Structure and composition optimization
-- `sasgen.optimizers`: Bayesian optimization algorithms
-- `sasgen.potentials`: ML potential interfaces
+SCO checks for convergence after 8, 24, 64 and 128 trials. It can stop early when the best trial has converged and at least three distinct parameter sets have converged within 5 meV per atom of its energy. Use `--trials 64` to set a smaller budget.
 
-### Supported ML Potentials
+## Outputs and restart
 
-- MatterSim
-- CHGNet  
-- M3GNet
-- Custom potentials via universal interface
+The output directory contains the following files.
 
-## Requirements
+| Path | Contents |
+| --- | --- |
+| `structures/*.cif` | Generated crystals named by zero-based latent row |
+| `latents.npy` | Exact input vectors in row order |
+| `results.json` | One record per input with decoded crystal information, status and actual SCO trial count. Successful records include the CIF filename, energy per atom (eV), maximum force (eV/Å) and pressure (GPa). |
+| `run.json` | Run settings and model and input hashes |
+| `batches/*.json` | Completed batch records used for restart |
 
-See `requirements.txt` for complete dependencies.
+The number of CIF files can be smaller than the number of input vectors. Use the `id` field in `results.json` to retrieve the corresponding row of `latents.npy`.
+
+To resume, repeat the same command with the same output directory. SCGEN verifies completed batches and their CIF checksums, then reruns unfinished batches.
 
 ## License
 
-MIT License
-
-## Citation
-
-If you use SASGEN in your research, please cite:
-
-```bibtex
-@software{sasgen2024,
-  title={SASGEN: Structure and Symmetry-Aware Graph Enhanced Network},
-  year={2024},
-  url={<repository-url>}
-}
-```
-
-## Contributing
-
-Contributions are welcome! Please see our contributing guidelines.
-
-## Support
-
-For questions and support, please open an issue or contact the development team.
+[MIT](LICENSE)

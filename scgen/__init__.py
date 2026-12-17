@@ -1,0 +1,4 @@
+"""SCGEN crystal generation."""
+
+ADAPTIVE_STAGES = (8, 24, 64, 128, 256)
+TRIAL_CAPS = (*ADAPTIVE_STAGES[:-1], 200, ADAPTIVE_STAGES[-1])
