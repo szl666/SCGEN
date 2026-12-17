@@ -5,7 +5,7 @@ type: software
 authors:
   - name: SCGEN contributors
 repository-code: https://github.com/szl666/SCGEN
-license: MIT
+license: [MIT, CC-BY-NC-4.0]
 preferred-citation:
   type: article
   title: "Physics-grounded generative design of inherently stable, novel and controllable crystal structures"

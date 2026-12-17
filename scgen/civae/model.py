@@ -258,25 +258,39 @@ class CIVAE(nn.Module):
         self.register_buffer("heavier_metal", heavier(ok & self.metal), persistent=False)
 
     @classmethod
-    def from_checkpoint(cls, path, device="cpu"):
+    def from_checkpoint(cls, path, device="cpu", *, with_encoder=False):
+        """Load the decoder alone for generation, or include the graph encoder for reconstruction."""
         ck = torch.load(path, map_location="cpu", weights_only=True)
         if ck.get("latent") != cls.latent_dim or not ck.get("lookahead") or not ck.get("lattice_token"):
             raise ValueError(
                 "Expected a 256-dimensional CIVAE with charge constraints and a lattice token"
             )
-        model = cls(scaler=ck["scaler"]).float()
-        model.load_state_dict(
-            {k: v for k, v in ck["state"].items() if not k.startswith("encoder.")}, strict=True
-        )
+        state = ck["state"]
+        encoder = None
+        if with_encoder:
+            from .cgtnet import CGTEncoder
+
+            encoder = CGTEncoder()
+            # Some full checkpoints include unused property prediction heads.
+            unused = (
+                "encoder.net.readout.",
+                "encoder.net.descriptor_",
+                "encoder.net.gnn_residual_scale",
+            )
+            state = {k: v for k, v in state.items() if not k.startswith(unused)}
+        else:
+            state = {k: v for k, v in state.items() if not k.startswith("encoder.")}
+        model = cls(scaler=ck["scaler"], encoder=encoder).float()
+        model.load_state_dict(state, strict=True)
         return model.eval().to(device)
 
     @torch.no_grad()
-    def decode(self, z):
+    def decode(self, z, *, force_class=None):
         """Return one record per input in order, including invalid compositions."""
         z = torch.as_tensor(z, device=self.bos.weight.device, dtype=torch.float32)
         if z.ndim != 2 or z.shape[1] != self.latent_dim or not len(z) or not z.isfinite().all():
             raise ValueError("Expected a finite, nonempty [N,256] latent matrix")
-        data = self._decode_path(z)
+        data = self._decode_path(z, force_class)
         records = []
         for i, comp in enumerate(data["comps"]):
             sg = int(data["sg"][i]) + 1
@@ -398,7 +412,7 @@ class CIVAE(nn.Module):
         ok[..., 0] = False
         return ok
 
-    def loss(self, batch, beta, w, *, posterior=None):
+    def loss(self, batch, beta, w, *, posterior=None, physics=False):
         mu, logvar = self.encode(batch) if posterior is None else posterior
         z = mu + torch.randn_like(mu) * torch.exp(0.5 * logvar)
         kld = torch.mean(-0.5 * torch.sum(1 + logvar - mu**2 - logvar.exp(), 1))
@@ -438,6 +452,8 @@ class CIVAE(nn.Module):
             )
             pre_nonmetal |= inpre & ~self.metal[species[:, j]]
         bi = torch.arange(B, device=dev)
+        if physics:
+            possible = allowed[bi, n - 1]
         ok = self._close_ok(S, cls, pre_nonmetal) & rows[bi, n - 1].unsqueeze(1)  # (B, 120, MAX_COUNT+1)
         allowed = torch.where(is_last.unsqueeze(-1), allowed & ok.any(-1).unsqueeze(1), allowed)
         viol = (~allowed.gather(2, species.unsqueeze(-1)).squeeze(-1) & real).sum()
@@ -487,6 +503,22 @@ class CIVAE(nn.Module):
             + beta * kld
         )
         extra = {}
+        if physics:
+            from .objectives import charge_cost, count_cost
+
+            last = hs[bi, n - 1]
+            emb = self.el_emb.weight
+            joint = self.count_out(
+                torch.cat([last[:, None].expand(-1, len(emb), -1), emb[None].expand(B, -1, -1)], -1)
+            )
+            wy = count_cost(raw_ct, rows, counts)
+            charge = charge_cost(
+                raw_el[bi, n - 1], joint, possible, rows[bi, n - 1], ok, cls, last_el, counts[bi, n - 1]
+            )
+            for key, (cost, active) in (("wyckoff", wy), ("charge", charge)):
+                penalty = cost.masked_fill(~active, 0.0).sum() / active.sum().clamp_min(1)
+                extra[key] = penalty.item()
+                total = total + 0.25 * penalty
         if self.angle_aux:
             aux = angle_histogram_loss(
                 self.angle_head(end).view(B, 3, 180), batch.conv_angles, mask[:, 3:]
@@ -508,12 +540,12 @@ class CIVAE(nn.Module):
         )
 
     @torch.no_grad()
-    def _decode_path(self, z):
+    def _decode_path(self, z, force_class=None):
         B, dev = z.shape[0], z.device
         sg = self.sg_out(self._hidden(z)[:, 0]).argmax(1)
         sg1 = (sg + 1).cpu().numpy()
         cl = self.cls_out(self._hidden(z, sg)[:, 1])
-        cls = cl.argmax(1)
+        cls = cl.argmax(1) if force_class is None else sg.new_full((B,), force_class)
         cls_np = cls.cpu().numpy()
         nel = self.nel_out(self._hidden(z, sg, cls)[:, 2])
         n = nel.argmax(1) + 1

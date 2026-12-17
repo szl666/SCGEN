@@ -4,15 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "scgen-crystals"
-version = "1.0.0"
-description = "Crystal generation with CIVAE and symmetry-constrained coordinate search"
+version = "1.1.0"
+description = "CIVAE training and crystal generation with symmetry-constrained coordinate search"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
-license = {file = "LICENSE"}
+license = {text = "MIT AND CC-BY-NC-4.0 (CGTNet-XG components)"}
 dependencies = [
     "numpy>=2.0,<2.3",
     "scipy>=1.14",
-    "torch>=2.8,<2.10",
+    "torch>=2.8",
     "ase==3.27.0",
     "pymatgen==2024.11.13",
     "monty==2024.12.10",
@@ -24,11 +24,12 @@ dependencies = [
     "sympy>=1.13",
     "torch-sim-atomistic==0.6.1",
     "nvalchemi-toolkit-ops[torch]==0.4.1",
-    "nequip==0.19.2",
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=8"]
+default = ["nequip==0.19.2", "torch<2.10"]
+train = ["torch-geometric>=2.6,<3", "e3nn>=0.5,<0.7"]
+test = ["pytest>=8", "torch-geometric>=2.6,<3", "e3nn>=0.5,<0.7"]
 
 [project.scripts]
 scgen = "scgen.cli:main"
@@ -38,6 +39,9 @@ Repository = "https://github.com/szl666/SCGEN"
 
 [tool.setuptools.packages.find]
 include = ["scgen", "scgen.*"]
+
+[tool.setuptools.package-data]
+"scgen.civae.cgtnet" = ["elements.json", "LICENSE", "NOTICE.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

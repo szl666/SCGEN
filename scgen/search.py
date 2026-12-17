@@ -1,10 +1,10 @@
-"""Batch coordinate search for a frozen CIVAE and a compiled NequIP potential."""
+"""Batch coordinate search for a frozen CIVAE and a batched interatomic potential."""
 
 import signal
 
 import numpy as np
 
-SUPPORTED_ELEMENTS = frozenset(range(1, 84)) | frozenset(range(89, 95))
+from .device.potentials import COVERAGE_CUTOFF
 
 
 def _timeout(*_):
@@ -76,7 +76,7 @@ def _evaluate(job):
 
     initial, final, ci, prediction = job
     try:
-        q = quality_record(final, prediction, 0.01, 5.0)
+        q = quality_record(final, prediction, 0.01, COVERAGE_CUTOFF)
         keep = _accept(initial, final, ci, q)
         return dict(
             status="accepted" if keep else "rejected",
@@ -121,7 +121,7 @@ def optimize(structures, seeds, backend, pool, trials, relax_steps):
     )
     for spec in engine.specifications.values():
         spec.update(
-            interaction_cutoff=5.0,
+            interaction_cutoff=COVERAGE_CUTOFF,
             geometry_feedback=True,
             feasible_starts=16,
             feasible_attempts=8192,
@@ -151,7 +151,10 @@ def generate_batch(z, start, args, model, backend, pool, dest):
         rows.append(row)
         if not ci["valid"]:
             continue
-        if not set(ci["atom_types"]) <= SUPPORTED_ELEMENTS:
+        if (
+            backend.supported_elements is not None
+            and not set(ci["atom_types"]) <= backend.supported_elements
+        ):
             row["status"] = "unsupported_species"
             continue
         jobs.append((i, dict(id=i, seed=row["seed"], decoded=ci)))

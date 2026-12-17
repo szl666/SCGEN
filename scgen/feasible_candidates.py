@@ -74,6 +74,27 @@ def _collision_screen(structure, min_distance):
     return collides
 
 
+def _assignment_order(rng, n, max_attempts):
+    """Use a sparse Fisher–Yates shuffle for very large assignment spaces.
+
+    At most max_attempts indices can be consumed. Store only entries moved
+    into the unvisited part, keeping startup memory independent of n.
+    """
+    from .wyckoff import MAX_UNCAPPED_CANDIDATES
+
+    if n <= MAX_UNCAPPED_CANDIDATES:
+        return rng.permutation(n).tolist()
+    moved = {}
+    order = []
+    for i in range(min(n, max_attempts)):
+        j = int(rng.integers(i, n))
+        order.append(moved.get(j, j))
+        front = moved.pop(i, i)
+        if i != j:
+            moved[j] = front
+    return order
+
+
 def feasible_parameter_pool(
     optimizer,
     index=0,
@@ -130,7 +151,7 @@ def feasible_parameter_pool(
     candidates = []
     n = len(optimizer.wp_lists[index])
     rng = np.random.default_rng(seed)
-    order = rng.permutation(n).tolist()
+    order = _assignment_order(rng, n, max_attempts)
     seen_params = {tuple(sorted(p.items())) for p in exclude_params}
     seen_structures = set()
     completed_fixed = set()
@@ -146,7 +167,7 @@ def feasible_parameter_pool(
     try:
         while len(candidates) < count and metrics["attempted"] < max_attempts and order:
             if cursor >= len(order):
-                order = [i for i in rng.permutation(n).tolist() if i not in completed_fixed]
+                order = [i for i in _assignment_order(rng, n, max_attempts) if i not in completed_fixed]
                 cursor = 0
                 if not order:
                     break

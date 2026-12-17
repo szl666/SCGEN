@@ -64,3 +64,20 @@ def test_large_cartesian_prefix_is_unchanged(sg, counts):
     original = list_wyckoff_combinations(g, counts, quick=True, _stop_after=125)
     assert len(original) == 125
     assert original == [seq[i] for i in range(len(original))]
+
+
+def test_startup_draws_only_a_bounded_prefix_for_large_assignment_sets(monkeypatch):
+    import numpy as np
+
+    from scgen import wyckoff
+    from scgen.feasible_candidates import _assignment_order
+
+    rng = np.random.default_rng
+    n = 153755728
+    order = _assignment_order(rng(42), n, 8192)
+    assert len(set(order)) == len(order) == 8192
+    assert min(order) >= 0 and max(order) < n
+    assert order == _assignment_order(rng(42), n, 8192)
+    assert _assignment_order(rng(42), 24, 10) == rng(42).permutation(24).tolist()
+    monkeypatch.setattr(wyckoff, "MAX_UNCAPPED_CANDIDATES", 0)
+    assert sorted(_assignment_order(rng(42), 150, 180)) == list(range(150))

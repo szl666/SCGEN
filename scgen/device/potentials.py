@@ -1,10 +1,11 @@
-"""NequIP-OAM-L TorchSim integration."""
+"""Batch inference with interchangeable interatomic potentials."""
 
-import os
 import time
 from collections import Counter
 
 import numpy as np
+
+from .adapters import DEFAULT_POTENTIAL, POTENTIALS
 
 COVERAGE_CUTOFF = 5.0
 
@@ -134,20 +135,18 @@ class PotentialEvaluator:
         return rows
 
 
-def load_potential(weights, device="cuda:0", max_batch=100, max_atoms=4096):
-    import torch
-    from nequip.integrations.torchsim import NequIPTorchSimCalc
-
-    # Compressed scale trials can exceed the default neighbor matrix capacity.
-    # Size the temporary buffer without changing the model cutoff or the weights.
-    options = {}
-    if "SCGEN_NEQUIP_MAX_NEIGHBORS" in os.environ:
-        capacity = int(os.environ["SCGEN_NEQUIP_MAX_NEIGHBORS"])
-        if capacity < 1:
-            raise ValueError("SCGEN_NEQUIP_MAX_NEIGHBORS must be positive")
-        options["neighborlist_backend_kwargs"] = {"max_neighbors": capacity}
-    model = NequIPTorchSimCalc.from_compiled_model(
-        weights, device="cuda" if device.startswith("cuda") else device, **options
-    )
-    dtype = getattr(model, "dtype", torch.float32)
-    return PotentialEvaluator(Float64Model(model, dtype, "nequip-oam-l"), device, max_batch, max_atoms)
+def load_potential(weights, device="cuda:0", max_batch=100, max_atoms=4096, *, name=DEFAULT_POTENTIAL):
+    """Build the selected adapter only. All search stages share one evaluator."""
+    spec = POTENTIALS[name]
+    try:
+        model, dtype = spec.build(str(weights), device)
+    except ImportError as exc:
+        raise ImportError(f"{name} requires a compatible {spec.runtime} runtime ({exc})") from exc
+    backend = PotentialEvaluator(Float64Model(model, dtype, name), device, max_batch, max_atoms)
+    if name.startswith("nequip-"):
+        backend.supported_elements = frozenset(range(1, 84)) | frozenset(range(89, 95))
+    elif name == "mace-mpa-0":
+        backend.supported_elements = frozenset(int(z) for z in model.z_table.zs)
+    else:
+        backend.supported_elements = None
+    return backend

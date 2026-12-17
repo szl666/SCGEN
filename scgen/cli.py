@@ -10,18 +10,37 @@ from hashlib import sha256
 from pathlib import Path
 
 from . import TRIAL_CAPS
+from .device.adapters import DEFAULT_POTENTIAL, POTENTIALS
 
 
 def parser():
     p = argparse.ArgumentParser(
-        prog="scgen generate", description="Generate crystals with CIVAE and SCO."
+        prog="scgen generate",
+        formatter_class=argparse.RawTextHelpFormatter,
+        description="Generate crystals with CIVAE and SCO.",
     )
     p.add_argument("--model", type=Path, required=True, help="CIVAE model.pt")
-    p.add_argument("--checkpoint", type=Path, required=True, help="NequIP-OAM-L compiled .nequip.pt2")
+    p.add_argument(
+        "--potential",
+        choices=sorted(POTENTIALS),
+        default=DEFAULT_POTENTIAL,
+        help="Potential adapter (default %(default)s)",
+    )
+    p.add_argument(
+        "--list-potentials",
+        action="version",
+        version="\n".join(
+            f"{k:<21} {v.runtime}   {v.default_model or 'checkpoint file'}"
+            for k, v in POTENTIALS.items()
+        ),
+        help="List adapters, runtime packages and checkpoint types",
+    )
+    p.add_argument("--checkpoint", type=Path, help="Potential checkpoint or runtime model identifier")
     p.add_argument("-o", "--output", type=Path, required=True)
     sources = p.add_mutually_exclusive_group()
     sources.add_argument("-n", "--samples", type=int, help="Number of latent draws (default 100)")
     sources.add_argument("--latents", type=Path, help="N by 256 .npy array")
+    p.add_argument("--flow-prior", type=Path, help="Map Gaussian draws through a trained flow.pt")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument(
         "--trials",
@@ -43,10 +62,12 @@ def _digest(path):
     return sha256(path.read_bytes()).hexdigest()
 
 
-def _latents(args):
+def _latents(args, *, saved=None):
     import numpy as np
 
     if args.latents:
+        if args.flow_prior:
+            raise ValueError("Use --flow-prior for sampled vectors or --latents for precomputed vectors")
         z = np.load(args.latents, allow_pickle=False)
         if z.dtype.kind not in "fiu":
             raise ValueError("Latents must be real numbers")
@@ -57,7 +78,18 @@ def _latents(args):
         n = 100 if args.samples is None else args.samples
         if n <= 0:
             raise ValueError("Expected a positive sample count")
-        z = torch.randn(n, 256, generator=torch.Generator().manual_seed(args.seed)).numpy()
+        if args.flow_prior and saved is not None:
+            z = np.load(saved, allow_pickle=False)
+            if z.shape != (n, 256) or z.dtype != np.float32:
+                raise ValueError("Saved flow samples have changed")
+        else:
+            draws = torch.randn(n, 256, generator=torch.Generator().manual_seed(args.seed))
+            if args.flow_prior:
+                from .civae.prior import load_prior
+
+                flow = load_prior(args.flow_prior, "cpu")
+                draws = torch.cat([flow(chunk) for chunk in draws.split(1024)])
+            z = draws.numpy()
     if z.ndim != 2 or not len(z) or z.shape[1] != 256 or not np.isfinite(z).all():
         raise ValueError("Expected finite latents with shape [N, 256]")
     return z
@@ -72,27 +104,38 @@ def _prepare(args):
         raise ValueError(
             "Use a nonnegative 32-bit seed and positive workers, batch size and relaxation steps"
         )
-    z = _latents(args)
+    dest = args.output
+    config = dest / "run.json"
+    path = dest / "latents.npy"
+    z = _latents(args, saved=path if config.exists() else None)
     if args.seed + len(z) > 2**32:
         raise ValueError("Seed range exceeds 32 bits")
+    spec = POTENTIALS[args.potential]
+    if spec.default_model is None:
+        if args.checkpoint is None or not args.checkpoint.is_file():
+            raise ValueError("This potential requires a local --checkpoint file")
+        identity = dict(potential_sha256=_digest(args.checkpoint))
+    else:
+        identity = dict(potential_model=str(args.checkpoint or spec.default_model))
     data = dict(
+        potential=args.potential,
+        **identity,
         samples=len(z),
         seed=args.seed,
         trials=args.trials,
         relax_steps=args.relax_steps,
         batch_size=args.batch_size,
         model_sha256=_digest(args.model),
-        potential_sha256=_digest(args.checkpoint),
         latent_sha256=sha256(z.tobytes()).hexdigest(),
     )
-    dest = args.output
-    config = dest / "run.json"
-    path = dest / "latents.npy"
+    if args.flow_prior:
+        data["flow_sha256"] = _digest(args.flow_prior)
     dest.mkdir(parents=True, exist_ok=True)
     if config.exists():
-        if json.loads(config.read_text()) != data or not np.array_equal(
-            np.load(path, allow_pickle=False), z
-        ):
+        previous = json.loads(config.read_text())
+        # Older manifests predate adapter selection and always used the default.
+        previous.setdefault("potential", DEFAULT_POTENTIAL)
+        if previous != data or not np.array_equal(np.load(path, allow_pickle=False), z):
             raise ValueError("Output directory belongs to another run or has altered latents")
     else:
         if any(dest.iterdir()):
@@ -134,7 +177,6 @@ def _claim_batches(pending, cursor):
 def _worker(args, device, pending, cursor):
     os.environ["CUDA_VISIBLE_DEVICES"] = device
     os.environ.setdefault("SCGEN_POOL_PREFILTER", "1")
-    os.environ.setdefault("SCGEN_NEQUIP_MAX_NEIGHBORS", "1024")
     import numpy as np
     import optuna
     import torch
@@ -152,7 +194,9 @@ def _worker(args, device, pending, cursor):
         raise RuntimeError(f"GPU {device} is unavailable")
     z = np.load(args.output / "latents.npy", allow_pickle=False)
     model = CIVAE.from_checkpoint(args.model, device="cuda:0")
-    backend = load_potential(str(args.checkpoint))
+    backend = load_potential(
+        args.checkpoint or POTENTIALS[args.potential].default_model, name=args.potential
+    )
     with (
         torch.autograd.set_multithreading_enabled(False),
         ActorPool(args.workers, native_math=True, actor_overrides=ACTORS) as pool,
@@ -225,9 +269,24 @@ def run(args):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv in ([], ["--help"], ["-h"]):
+        print(
+            "Usage: scgen {prepare,train,generate} [options]\n\n"
+            "  prepare    Build graph shards and conventional-cell targets from CIFs\n"
+            "  train      Train CIVAE and fit the latent prior\n"
+            "  generate   Decode latents and run SCO\n\n"
+            "Use scgen COMMAND --help for details."
+        )
+        return
     if argv and argv[0] == "generate":
         argv.pop(0)
     for key in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
         os.environ[key] = "1"
+    if argv and argv[0] in ("prepare", "train"):
+        if argv[0] == "prepare":
+            from .civae.data import main as command
+        else:
+            from .civae.train import main as command
+        return command(argv[1:])
     args = parser().parse_args(argv)
     run(args)
