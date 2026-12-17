@@ -90,6 +90,8 @@ The number of CIF files can be smaller than the number of input vectors. Use the
 
 To resume, repeat the same command with the same output directory. SCGEN verifies completed batches and their CIF checksums, then reruns unfinished batches.
 
+For comparisons across runs, reuse `latents.npy` with `--latents` and keep the same seed. Parallel SCO trials can finish in different orders, so the final structures and CIF count can vary.
+
 ## License
 
 [MIT](LICENSE)
